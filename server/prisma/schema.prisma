@@ -1,0 +1,434 @@
+// ============================================================================
+// PGDMS — Prisma Schema
+// Scope: Admissions · Progress Supervision (reports + meetings) · Claims
+// Note: Supervisor Allocation is modelled minimally (Allocation) because
+// Progress Supervision and Claims both depend on it to validate that a
+// claimant/approver is the genuine supervisor of a student. Full allocation
+// workflow (Module 2) is out of scope for this build.
+// ============================================================================
+
+datasource db {
+  provider = "postgresql"
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// ---------------------------------------------------------------------------
+// Identity & Access
+// ---------------------------------------------------------------------------
+
+enum Role {
+  APPLICANT
+  REFEREE
+  STUDENT
+  SUPERVISOR
+  HOD
+  DEAN
+  COD
+  DIRECTOR_PGS
+  DVC_ARSA
+  FINANCE_OFFICER
+  ADMIN
+}
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String
+  fullName     String
+  phone        String?
+  role         Role
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  applications        Application[]        @relation("ApplicantApplications")
+  refereeReports       RefereeReport[]      @relation("RefereeReports")
+  studentProfile       Student?             @relation("StudentUser")
+  supervisorAllocations Allocation[]        @relation("SupervisorAllocations")
+  progressReportsAuthored ProgressReport[]  @relation("StudentReports")
+  supervisionMeetings  SupervisionMeeting[] @relation("SupervisorMeetings")
+  claimsSubmitted      Claim[]              @relation("Claimant")
+  reviewsGiven         ApplicationReview[]  @relation("Reviewer")
+  reportApprovals      ReportApprovalEvent[] @relation("ReportApprover")
+  claimApprovals       ClaimApprovalEvent[] @relation("ClaimApprover")
+  auditLogs            AuditLog[]           @relation("Actor")
+
+  @@map("users")
+}
+
+// ---------------------------------------------------------------------------
+// Module 1 — Admissions
+// ---------------------------------------------------------------------------
+
+enum ApplicationStatus {
+  DRAFT
+  SUBMITTED
+  DEPT_REVIEW
+  DEPT_REJECTED
+  FACULTY_REVIEW
+  FACULTY_REJECTED
+  BPGS_REVIEW
+  ADMITTED
+  REJECTED
+}
+
+enum Campus {
+  CHUKA
+  CHOGORIA
+  IGEMBE
+  EMBU
+}
+
+enum StudyMode {
+  FULL_TIME
+  PART_TIME
+}
+
+enum FinancingMethod {
+  SELF_SPONSORED
+  SCHOLARSHIP
+}
+
+model Application {
+  id              String            @id @default(uuid())
+  applicantId     String
+  applicant       User              @relation("ApplicantApplications", fields: [applicantId], references: [id])
+
+  // Section A — personal details
+  fullName        String
+  nationalIdOrPassport String
+  postalAddress   String
+  town            String
+  telephone       String
+  email           String
+  dateOfBirth     DateTime
+  countyOfBirth   String
+  citizenship     String
+  sex             String
+  maritalStatus   String
+  religion        String?
+  nextOfKin       String
+  nextOfKinPhone  String
+
+  programme       String
+  department      String
+  faculty         String
+  mode            StudyMode
+  financingMethod FinancingMethod
+  sponsorName     String?
+  sponsorEmail    String?
+  sponsorAddress  String?
+  preferredCampus Campus
+
+  status          ApplicationStatus @default(DRAFT)
+  recordHash      String?
+
+  submittedAt     DateTime?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  refereeReports  RefereeReport[]
+  reviews         ApplicationReview[]
+  student         Student?
+
+  @@index([status])
+  @@map("applications")
+}
+
+model RefereeReport {
+  id              String      @id @default(uuid())
+  applicationId   String
+  application     Application @relation(fields: [applicationId], references: [id])
+  refereeUserId   String?
+  referee         User?       @relation("RefereeReports", fields: [refereeUserId], references: [id])
+
+  refereeName     String
+  refereeInstitution String
+  refereeAddress  String
+  refereeTelephone String
+  refereeEmail    String
+
+  knownForDuration String
+  knownInCapacity  String
+
+  // Rating grid — one entry per rated attribute (see AttributeRating below)
+  ratings         Json
+  overallRanking  String
+  comments        String?
+
+  accessToken     String      @unique // secure one-time link token
+  submittedAt     DateTime?
+  createdAt       DateTime    @default(now())
+
+  @@index([applicationId])
+  @@map("referee_reports")
+}
+
+enum ReviewStage {
+  DEPARTMENT
+  FACULTY
+  BPGS
+}
+
+enum ReviewDecision {
+  ACCEPTED
+  REJECTED
+}
+
+model ApplicationReview {
+  id            String          @id @default(uuid())
+  applicationId String
+  application   Application     @relation(fields: [applicationId], references: [id])
+  stage         ReviewStage
+  reviewerId    String
+  reviewer      User            @relation("Reviewer", fields: [reviewerId], references: [id])
+  decision      ReviewDecision
+  comments      String?
+  recordHash    String
+  decidedAt     DateTime        @default(now())
+
+  @@index([applicationId, stage])
+  @@map("application_reviews")
+}
+
+// ---------------------------------------------------------------------------
+// Student & minimal Allocation stub (dependency of Progress Supervision & Claims)
+// ---------------------------------------------------------------------------
+
+model Student {
+  id            String   @id @default(uuid())
+  userId        String   @unique
+  user          User     @relation("StudentUser", fields: [userId], references: [id])
+  applicationId String   @unique
+  application   Application @relation(fields: [applicationId], references: [id])
+
+  programme     String
+  department    String
+  faculty       String
+  campus        Campus
+  admittedAt    DateTime @default(now())
+
+  allocations       Allocation[]
+  progressReports    ProgressReport[]
+  supervisionMeetings SupervisionMeeting[]
+  claims             Claim[]              @relation("ClaimsForStudent")
+
+  @@map("students")
+}
+
+model Allocation {
+  id            String   @id @default(uuid())
+  studentId     String
+  student       Student  @relation(fields: [studentId], references: [id])
+  supervisorId  String
+  supervisor    User     @relation("SupervisorAllocations", fields: [supervisorId], references: [id])
+  isPrimary     Boolean  @default(true)
+  isActive      Boolean  @default(true)
+  startedAt     DateTime @default(now())
+  endedAt       DateTime?
+
+  @@index([studentId, isActive])
+  @@map("allocations")
+}
+
+// ---------------------------------------------------------------------------
+// Module 4 — Progress Reporting and Approval Workflow
+// ---------------------------------------------------------------------------
+
+enum ProgressReportStatus {
+  DRAFT
+  SUBMITTED
+  SUPERVISOR_APPROVED
+  SUPERVISOR_REJECTED
+  DIRECTOR_APPROVED
+  DIRECTOR_REJECTED
+}
+
+enum ReportPeriodType {
+  MONTHLY
+  QUARTERLY
+}
+
+model ProgressReport {
+  id                String               @id @default(uuid())
+  studentId         String
+  student           Student              @relation(fields: [studentId], references: [id])
+  supervisorId      String               // Add this
+  supervisor        User                 @relation("StudentReports", fields: [supervisorId], references: [id]) // Add this
+  reportingPeriod   String               
+  periodType        ReportPeriodType
+
+  narrative         String
+  challenges        String?
+  plannedMilestones String?
+  cumulativeSummary String?              
+
+  status            ProgressReportStatus @default(DRAFT)
+  recordHash        String?
+  submittedAt       DateTime?
+
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+
+  approvals         ReportApprovalEvent[]
+
+  @@index([studentId, status])
+  @@map("progress_reports")
+}
+
+enum ReportApprovalStage {
+  SUPERVISOR
+  DIRECTOR
+}
+
+enum ApprovalDecision {
+  APPROVED
+  REJECTED
+}
+
+model ReportApprovalEvent {
+  id           String              @id @default(uuid())
+  reportId     String
+  report       ProgressReport      @relation(fields: [reportId], references: [id])
+  stage        ReportApprovalStage
+  approverId   String
+  approver     User                @relation("ReportApprover", fields: [approverId], references: [id])
+  decision     ApprovalDecision
+  comments     String?
+  recordHash   String
+  decidedAt    DateTime            @default(now())
+
+  @@index([reportId, stage])
+  @@map("report_approval_events")
+}
+
+// ---------------------------------------------------------------------------
+// Module 5 — Virtual Supervision Meetings and Logs
+// ---------------------------------------------------------------------------
+
+model SupervisionMeeting {
+  id            String   @id @default(uuid())
+  studentId     String
+  student       Student  @relation(fields: [studentId], references: [id])
+  supervisorId  String
+  supervisor    User     @relation("SupervisorMeetings", fields: [supervisorId], references: [id])
+
+  sessionId     String   @unique
+  startedAt     DateTime
+  endedAt       DateTime?
+  durationMins  Int?
+  notes         String?
+
+  createdAt     DateTime @default(now())
+
+  @@index([studentId, startedAt])
+  @@map("supervision_meetings")
+}
+
+// ---------------------------------------------------------------------------
+// Module 6 — Supervision and Examination Claims
+// ---------------------------------------------------------------------------
+
+enum ClaimStatus {
+  DRAFT
+  SUBMITTED
+  COD_CERTIFIED
+  COD_DECLINED
+  DVC_APPROVED
+  DVC_DECLINED
+  PAID
+}
+
+enum ClaimLevel {
+  DEPARTMENT
+  FACULTY
+  GRADUATE_SCHOOL
+}
+
+enum ExaminationType {
+  THESIS
+  PROJECT
+}
+
+model Claim {
+  id                 String          @id @default(uuid())
+  claimantId         String
+  claimant           User            @relation("Claimant", fields: [claimantId], references: [id])
+  studentId          String
+  student            Student         @relation("ClaimsForStudent", fields: [studentId], references: [id])
+  allocationId        String?        // FK to the Allocation this claim is validated against
+
+  yearOfStudy        Int
+  department         String
+  faculty            String
+  level              ClaimLevel
+  examinationType    ExaminationType
+  servicesRendered   String
+  amountKes           Decimal        @db.Decimal(12, 2)
+
+  kraPin             String
+  bankName           String
+  accountNumber      String
+  accountName        String
+  appointmentLetterUrl String?
+
+  status             ClaimStatus     @default(DRAFT)
+  paymentReference   String?         @unique
+  recordHash         String?
+  submittedAt        DateTime?
+
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+
+  approvals          ClaimApprovalEvent[]
+
+  @@index([studentId])
+  @@index([claimantId, status])
+  @@map("claims")
+}
+
+enum ClaimApprovalStage {
+  COD
+  DVC_ARSA
+  FINANCE
+}
+
+model ClaimApprovalEvent {
+  id          String             @id @default(uuid())
+  claimId     String
+  claim       Claim              @relation(fields: [claimId], references: [id])
+  stage       ClaimApprovalStage
+  approverId  String
+  approver    User               @relation("ClaimApprover", fields: [approverId], references: [id])
+  decision    ApprovalDecision
+  comments    String?
+  recordHash  String
+  decidedAt   DateTime           @default(now())
+
+  @@index([claimId, stage])
+  @@map("claim_approval_events")
+}
+
+// ---------------------------------------------------------------------------
+// Shared: immutable audit trail
+// ---------------------------------------------------------------------------
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  entityType String   // "Application" | "ProgressReport" | "Claim" | ...
+  entityId   String
+  action     String   // e.g. "STATE_TRANSITION", "CREATE"
+  fromState  String?
+  toState    String?
+  actorId    String?
+  actor      User?    @relation("Actor", fields: [actorId], references: [id])
+  metadata   Json?
+  recordHash String
+  createdAt  DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@map("audit_logs")
+}
